@@ -225,10 +225,30 @@ function renderPayInfo() {
     : anyFees ? '<div class="amount-due muted"><span>Pick a category and event to see the amount to pay.</span></div>' : '';
   const name = ($('#fFirst').value.trim() + ' ' + $('#fLast').value.trim()).trim();
   const upiLink = c.upiId && amt ? 'upi://pay?pa=' + encodeURIComponent(c.upiId) + '&pn=' + encodeURIComponent(c.name || 'Tournament') + '&am=' + amt + '&cu=INR&tn=' + encodeURIComponent((ek + ' ' + name).trim().slice(0, 60)) : '';
-  $('#payInfo').innerHTML = amountLine + '<div class="pay">' + (c.qrId ? '<img src="' + fileUrl(c.qrId) + '" alt="Payment QR code">' : '') + '<div style="display:grid;gap:6px">' + (anyFees ? '' : '<b>' + esc(c.fee) + '</b>') + '<span>' + esc(c.payNote) + '</span>' +
+  const isAdmin = S.user && S.user.role === 'admin';
+  const qrBlock = c.qrId
+    ? '<div class="qr-box"><button type="button" class="qr-zoom" id="qrZoom" aria-label="Show the QR code larger"><img src="' + fileUrl(c.qrId) + '" alt="UPI payment QR code"></button><a class="btn small" href="' + fileUrl(c.qrId) + '" download="payment-qr.png">Save QR</a></div>'
+    : '';
+  // Admins can add or replace the QR code right here, without going to Settings.
+  const adminQr = isAdmin ? '<div class="qr-admin"><span><b>Admin:</b> ' + (c.qrId ? 'this QR code is shown to players.' : 'no payment QR code yet. Upload one so players can scan and pay.') + '</span>' +
+    '<label class="btn small primary" for="qrUp">' + (c.qrId ? 'Replace QR code' : 'Upload QR code') + '</label><input type="file" id="qrUp" accept="image/png,image/jpeg,image/webp" hidden>' +
+    (c.qrId ? '<button type="button" class="btn small danger" id="qrRm">Remove</button>' : '') + '<span class="msg" id="qrMsg"></span></div>' : '';
+  $('#payInfo').innerHTML = amountLine + adminQr + '<div class="pay' + (c.qrId ? '' : ' no-qr') + '">' + qrBlock + '<div style="display:grid;gap:6px">' + (anyFees ? '' : '<b>' + esc(c.fee) + '</b>') + '<span>' + esc(c.payNote) + '</span>' +
     (c.upiId ? '<span>UPI ID: <span class="copyable">' + esc(c.upiId) + '</span> <button type="button" class="btn small" id="cpUpi">Copy</button></span>' : '') +
     (upiLink ? '<a class="btn primary small upi-btn" href="' + upiLink + '">Pay ' + money(amt) + ' with a UPI app</a><small style="color:var(--muted)">Opens GPay, PhonePe or Paytm on your phone with the amount filled in. On a computer, scan the QR code and enter ' + money(amt) + '.</small>' : '') + '</div></div>';
   const cp = $('#cpUpi'); if (cp) cp.onclick = () => navigator.clipboard.writeText(c.upiId).then(() => toast('UPI ID copied'), () => toast('Select the UPI ID to copy it'));
+  const zq = $('#qrZoom'); if (zq) zq.onclick = () => modal('<h3>Scan to pay</h3><img src="' + fileUrl(c.qrId) + '" alt="UPI payment QR code" class="qr-big">' + (amt ? '<p>Amount: <b>' + money(amt) + '</b></p>' : '') + '<p class="sub">Open GPay, PhonePe or Paytm and scan this code. On the same phone, use Save QR and pick the image from your gallery in the UPI app.</p><button class="btn" data-close>Close</button>');
+  const up = $('#qrUp');
+  if (up) up.onchange = async () => {
+    const f = up.files[0]; if (!f) return;
+    const msg = $('#qrMsg'); msg.className = 'msg'; msg.textContent = 'Uploading…';
+    try {
+      const fd = new FormData(); fd.append('file', f);
+      const r = await api('/api/admin/files', { method: 'POST', form: fd });
+      await act('/api/admin/settings', { qrId: r.id }, 'PUT', 'Payment QR code updated');
+    } catch (er) { msg.className = 'msg err'; msg.textContent = 'Upload failed: ' + er.message; }
+  };
+  const rmq = $('#qrRm'); if (rmq) rmq.onclick = () => confirmBox('Remove the payment QR code from the registration page?', 'Remove QR code', () => act('/api/admin/settings', { qrId: '' }, 'PUT', 'QR code removed'));
 }
 function syncEventOptions() {
   const evMap = D().settings.events || {};
@@ -685,7 +705,7 @@ function adminSettings(p) {
     '<label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="cOpen" ' + (c.regOpen ? 'checked' : '') + '> Registrations open</label>' +
     '<div class="toolbar"><button class="btn primary">Save settings</button><span class="msg" id="cfgMsg"></span></div></form>' +
     '<div class="card form" style="margin-top:16px"><h3>Images</h3><div class="row"><div style="display:grid;gap:8px"><b>Home page GIF</b><label class="drop" for="upGif">' + (c.gifId ? '<img src="' + fileUrl(c.gifId) + '" alt="">' : '') + '<span>' + (c.gifId ? 'Replace GIF' : 'Upload your badminton GIF (up to 15 MB)') + '</span><input type="file" id="upGif" accept="image/gif,image/png,image/jpeg,image/webp"></label>' + (c.gifId ? '<button class="btn small" id="rmGif" style="justify-self:start">Remove GIF</button>' : '') + '</div>' +
-    '<div style="display:grid;gap:8px"><b>Payment QR code</b><label class="drop" for="upQr">' + (c.qrId ? '<img src="' + fileUrl(c.qrId) + '" alt="">' : '') + '<span>' + (c.qrId ? 'Replace QR' : 'Upload UPI QR image') + '</span><input type="file" id="upQr" accept="image/*"></label></div></div><span class="msg" id="upMsg"></span></div>';
+    '<div style="display:grid;gap:8px"><b>Payment QR code</b><label class="drop" for="upQr">' + (c.qrId ? '<img src="' + fileUrl(c.qrId) + '" alt="">' : '') + '<span>' + (c.qrId ? 'Replace QR' : 'Upload UPI QR image') + '</span><input type="file" id="upQr" accept="image/*"></label>' + (c.qrId ? '<button class="btn small" id="rmQr" style="justify-self:start">Remove QR</button>' : '') + '</div></div><span class="msg" id="upMsg"></span></div>';
   const v = (s) => p.querySelector(s).value.trim();
   p.querySelector('#cfgForm').onsubmit = (e) => {
     e.preventDefault();
@@ -704,6 +724,7 @@ function adminSettings(p) {
   };
   up('#upGif', 'gifId'); up('#upQr', 'qrId');
   const rm = p.querySelector('#rmGif'); if (rm) rm.onclick = () => act('/api/admin/settings', { gifId: '' }, 'PUT', 'GIF removed');
+  const rmQ = p.querySelector('#rmQr'); if (rmQ) rmQ.onclick = () => act('/api/admin/settings', { qrId: '' }, 'PUT', 'QR code removed');
 }
 
 // ---------- PRACTICE POLL ----------

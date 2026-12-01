@@ -133,7 +133,13 @@ legend{font-weight:700;font-size:14px;margin-bottom:6px}
 .msg{font-weight:600}
 .msg.err{color:var(--bad)}.msg.ok{color:var(--good)}
 .pay{display:grid;grid-template-columns:auto 1fr;gap:16px;align-items:center}
-.pay img{width:120px;height:120px;object-fit:contain;background:#fff;border-radius:6px}
+.pay.no-qr{grid-template-columns:1fr}
+.qr-box{display:grid;gap:8px;justify-items:center}
+.qr-zoom{all:unset;cursor:zoom-in;display:block}
+.qr-zoom:focus-visible{outline:3px solid var(--cork);outline-offset:3px}
+.qr-box img{width:170px;height:170px;object-fit:contain;background:#fff;border-radius:8px;padding:6px;border:1px solid var(--line)}
+.qr-big{width:100%;max-width:360px;justify-self:center;background:#fff;border-radius:8px;padding:10px}
+.qr-admin{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;margin-bottom:12px;border:1px dashed var(--cork);border-radius:8px;font-size:13px}
 @media (max-width:480px){.pay{grid-template-columns:1fr}}
 
 /* fixtures */
