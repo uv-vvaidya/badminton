@@ -709,6 +709,86 @@ admin.post('/registrations/:id/approve', ah(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// Edit a registration (fix a typo, a wrong number, the wrong event, the partner, the fee due).
+// Team names follow the edit, and moving to another event moves the player's team if it has no results yet.
+async function syncTeamNames(c, teamId) {
+  const t = (await c.query('SELECT id, reg_ids FROM teams WHERE id=$1', [teamId])).rows[0];
+  if (!t || !(t.reg_ids || []).length) return;
+  const regs = (await c.query('SELECT id, first_name, last_name, event, has_partner, partner_name FROM registrations WHERE id = ANY($1)', [t.reg_ids])).rows;
+  const byId = new Map(regs.map((r) => [r.id, r]));
+  const names = t.reg_ids.map((id) => byId.get(id)).filter(Boolean).map((r) => `${r.first_name} ${r.last_name}`.trim());
+  const only = t.reg_ids.length === 1 && byId.get(t.reg_ids[0]);
+  if (only && only.event !== 'Singles' && only.has_partner && only.partner_name) names.push(only.partner_name);
+  await c.query('UPDATE teams SET names=$1 WHERE id=$2', [JSON.stringify(names), t.id]);
+}
+admin.patch('/registrations/:id', ah(async (req, res) => {
+  const b = req.body || {};
+  const s = await getSettings();
+  await tx(async (c) => {
+    const r = (await c.query('SELECT * FROM registrations WHERE id=$1 FOR UPDATE', [+req.params.id])).rows[0];
+    if (!r) throw new HttpError(404, 'Registration not found.');
+    const n = { ...r };
+    if ('firstName' in b) n.first_name = str(b.firstName, 60);
+    if ('lastName' in b) n.last_name = str(b.lastName, 60);
+    if (!n.first_name || !n.last_name) throw bad('Enter a first and last name.');
+    if ('mobile' in b) { n.mobile = digits(b.mobile); if (n.mobile.replace(/\D/g, '').length < 10) throw bad('Enter a mobile number with at least 10 digits.'); }
+    if ('category' in b) n.category = str(b.category, 20);
+    if ('event' in b) n.event = str(b.event, 20);
+    if (!T.eventAllowed(n.category, n.event)) throw bad(`${T.CATEGORY_LABELS[n.category] || n.category} cannot enter ${n.event}.`);
+    n.event_key = T.eventKey(n.category, n.event);
+    if ('hasPartner' in b) n.has_partner = n.event !== 'Singles' && !!b.hasPartner;
+    if (n.event === 'Singles') n.has_partner = false;
+    if ('partnerName' in b) n.partner_name = str(b.partnerName, 120);
+    if ('partnerMobile' in b) n.partner_mobile = digits(b.partnerMobile);
+    if (!n.has_partner) { n.partner_name = ''; n.partner_mobile = ''; }
+    if (n.has_partner && !n.partner_name) throw bad("Enter the partner's name, or untick 'Has a partner'.");
+    if ('about' in b) n.about = str(b.about, 500);
+    if ('amountDue' in b) {
+      if (b.amountDue === '' || b.amountDue === null) n.amount_due = null;
+      else { const a = Math.round(Number(b.amountDue)); if (!Number.isFinite(a) || a < 0 || a > 100000) throw bad('Fee due must be a whole amount between 0 and 100000.'); n.amount_due = a; }
+    }
+
+    // Moving to another event
+    if (n.event_key !== r.event_key && r.team_id) {
+      const t = (await c.query('SELECT reg_ids FROM teams WHERE id=$1', [r.team_id])).rows[0];
+      const played = (await c.query("SELECT count(*)::int AS n FROM matches WHERE (team_a=$1 OR team_b=$1) AND status <> 'scheduled'", [r.team_id])).rows[0].n;
+      if (played) throw new HttpError(409, 'This player already has match results in ' + r.event_key + '. Correct or reset those matches first, or remove the team in Event setup.');
+      if (t && t.reg_ids.length > 1) throw new HttpError(409, 'This player is paired with someone else in ' + r.event_key + '. Remove that team in Event setup first, then move the player.');
+      await c.query("DELETE FROM matches WHERE (team_a=$1 OR team_b=$1) AND status='scheduled' AND stage='league'", [r.team_id]);
+      await c.query("UPDATE matches SET team_a = CASE WHEN team_a=$1 THEN NULL ELSE team_a END, team_b = CASE WHEN team_b=$1 THEN NULL ELSE team_b END WHERE team_a=$1 OR team_b=$1", [r.team_id]);
+      await c.query("UPDATE teams SET event_key=$1, grp='' WHERE id=$2", [n.event_key, r.team_id]);
+    }
+    if (n.event_key !== r.event_key && b.recalcFee) n.amount_due = Number.isFinite((s.fees || {})[n.event_key]) ? s.fees[n.event_key] : null;
+
+    await c.query(
+      `UPDATE registrations SET first_name=$1, last_name=$2, mobile=$3, category=$4, event=$5, event_key=$6, has_partner=$7, partner_name=$8, partner_mobile=$9, about=$10, amount_due=$11 WHERE id=$12`,
+      [n.first_name, n.last_name, n.mobile, n.category, n.event, n.event_key, n.has_partner, n.partner_name, n.partner_mobile, n.about, n.amount_due, r.id],
+    );
+    // A confirmed singles player, or a doubles player who now names a partner, gets an entry if they had none.
+    if (r.status === 'approved' && !r.team_id && (n.event === 'Singles' || n.has_partner)) {
+      const t = (await c.query('INSERT INTO teams (event_key, names, reg_ids) VALUES ($1,$2,$3) RETURNING id', [n.event_key, '[]', JSON.stringify([r.id])])).rows[0];
+      await c.query('UPDATE registrations SET team_id=$1 WHERE id=$2', [t.id, r.id]);
+      await syncTeamNames(c, t.id);
+    } else if (r.team_id) await syncTeamNames(c, r.team_id);
+  });
+  broadcast();
+  res.json({ ok: true });
+}));
+
+// Replace the player's photo or payment screenshot.
+admin.post('/registrations/:id/file', uploadOne.single('file'), ah(async (req, res) => {
+  const kind = req.query.kind === 'payment' ? 'payment' : 'photo';
+  if (!req.file) throw bad('Choose an image.');
+  const r = (await q('SELECT id, photo_id, payment_id FROM registrations WHERE id=$1', [+req.params.id])).rows[0];
+  if (!r) throw new HttpError(404, 'Registration not found.');
+  const id = await saveFile(req.file, kind === 'payment');
+  await q(`UPDATE registrations SET ${kind === 'payment' ? 'payment_id' : 'photo_id'}=$1 WHERE id=$2`, [id, r.id]);
+  const old = kind === 'payment' ? r.payment_id : r.photo_id;
+  if (old) await q('DELETE FROM files WHERE id=$1', [old]);
+  broadcast();
+  res.json({ ok: true, id });
+}));
+
 admin.post('/registrations/:id/reject', ah(async (req, res) => {
   await tx(async (c) => {
     const r = (await c.query('SELECT * FROM registrations WHERE id=$1 FOR UPDATE', [+req.params.id])).rows[0];

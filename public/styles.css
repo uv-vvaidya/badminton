@@ -318,3 +318,5 @@ table.members th{text-align:left}
 
 .share-card{display:grid;gap:12px}
 .share-preview{width:100%;max-width:520px;border-radius:8px;border:1px solid var(--line)}
+
+.re-thumb{justify-self:start;width:96px;height:96px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}

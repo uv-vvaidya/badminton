@@ -501,6 +501,7 @@ function adminRegs(p) {
         (r.team_id ? ' · Team: ' + esc(teamName(r.team_id)) : '') + ' · ' + new Date(r.created_at).toLocaleDateString() + '</div>' + (r.about ? '<div class="sub">' + esc(r.about) + '</div>' : '') + '</div><div class="act">' +
         (r.amount_due != null ? '<span class="chip cork">Due ' + money(r.amount_due) + '</span>' : '') +
         (r.payment_id ? '<button class="btn small" data-img="' + r.payment_id + '">Payment</button>' : '') +
+        '<button class="btn small" data-reged="' + r.id + '">Edit</button>' +
         (r.status !== 'approved' ? '<button class="btn small primary" data-ap="' + r.id + '">Confirm</button>' : '') +
         (r.status !== 'rejected' ? '<button class="btn small danger" data-rj="' + r.id + '">Reject</button>' : '') + '</div></div>';
     }).join('') : '<div class="empty">No registrations in this view.</div>') + '</div>';
@@ -509,9 +510,66 @@ function adminRegs(p) {
   $$('[data-sel]', p).forEach((cb) => { cb.onchange = () => { const id = +cb.dataset.sel; if (cb.checked) S.selected.add(id); else S.selected.delete(id); renderAdmin(); }; });
   $$('[data-img]', p).forEach((b) => { b.onclick = () => modal('<img src="' + fileUrl(b.dataset.img) + '" alt=""><button class="btn" data-close>Close</button>'); });
   $$('[data-ap]', p).forEach((b) => { b.onclick = () => act('/api/admin/registrations/' + b.dataset.ap + '/approve', {}, 'POST', 'Entry confirmed'); });
+  $$('[data-reged]', p).forEach((b) => { b.onclick = () => regEditor(S.regs.find((x) => x.id === +b.dataset.reged)); });
   $$('[data-rj]', p).forEach((b) => { b.onclick = () => confirmBox('This entry will be removed from teams and fixtures that have not started.', 'Reject entry', () => act('/api/admin/registrations/' + b.dataset.rj + '/reject', {}, 'POST', 'Entry rejected')); });
   const pb = p.querySelector('#pairBtn');
   if (pb) pb.onclick = async () => { await act('/api/admin/teams/pair', { regIds: sel }, 'POST', 'Team created'); S.selected.clear(); };
+}
+
+// Edit a registration
+function regEditor(r) {
+  if (!r) return;
+  const cats = D().categories || {}, labels = D().categoryLabels || {};
+  const fees = D().settings.fees || {};
+  const md = modal('<h3>Edit registration #' + r.id + '</h3>' +
+    '<div class="row"><label class="f">First name<input type="text" id="reF" value="' + esc(r.first_name) + '"></label><label class="f">Last name<input type="text" id="reL" value="' + esc(r.last_name) + '"></label></div>' +
+    '<label class="f">Mobile<input type="tel" id="reM" value="' + esc(r.mobile) + '"></label>' +
+    '<div class="row"><label class="f">Category<select id="reC">' + Object.keys(cats).map((k) => '<option value="' + k + '" ' + (k === r.category ? 'selected' : '') + '>' + esc(labels[k] || k) + '</option>').join('') + '</select></label><label class="f">Event<select id="reE"></select></label></div>' +
+    '<div id="rePartner"><label class="f" style="display:flex;gap:8px;align-items:center;font-weight:500"><input type="checkbox" id="reHP" ' + (r.has_partner ? 'checked' : '') + '> Has a partner (untick if the committee should pair them)</label>' +
+    '<div class="row" id="rePF"><label class="f">Partner name<input type="text" id="rePN" value="' + esc(r.partner_name) + '"></label><label class="f">Partner mobile<input type="tel" id="rePM" value="' + esc(r.partner_mobile) + '"></label></div></div>' +
+    '<label class="f">About<textarea id="reA" maxlength="500">' + esc(r.about) + '</textarea></label>' +
+    '<label class="f">Fee due (₹) <small>leave blank for none</small><input type="number" id="reFee" min="0" value="' + (r.amount_due != null ? r.amount_due : '') + '"></label>' +
+    '<p class="sub" id="reEvNote" hidden></p>' +
+    '<div class="row"><div class="f" style="display:grid;gap:6px"><b>Photo</b>' + (r.photo_id ? '<img src="' + fileUrl(r.photo_id) + '" alt="" class="re-thumb">' : '<span class="sub">None</span>') + '<label class="btn small" for="rePhoto">Replace photo</label><input type="file" id="rePhoto" accept="image/*" hidden></div>' +
+    '<div class="f" style="display:grid;gap:6px"><b>Payment screenshot</b>' + (r.payment_id ? '<img src="' + fileUrl(r.payment_id) + '" alt="" class="re-thumb">' : '<span class="sub">None</span>') + '<label class="btn small" for="rePay">Replace screenshot</label><input type="file" id="rePay" accept="image/*" hidden></div></div>' +
+    '<span class="msg err" id="reErr"></span><div class="toolbar"><button class="btn primary" id="reSave">Save changes</button><button class="btn" data-close>Cancel</button></div>');
+  const q = (x) => md.querySelector(x);
+  const fillEvents = () => {
+    const list = cats[q('#reC').value] || [];
+    const cur = q('#reE').value || r.event;
+    q('#reE').innerHTML = list.map((e) => '<option ' + (e === cur ? 'selected' : '') + '>' + e + '</option>').join('');
+    syncP();
+  };
+  const ekNow = () => (q('#reE').value === 'Mixed Doubles' ? 'Mixed Doubles' : q('#reC').value + ' ' + q('#reE').value);
+  const syncP = () => {
+    const dbl = q('#reE').value !== 'Singles';
+    q('#rePartner').hidden = !dbl;
+    q('#rePF').hidden = !q('#reHP').checked;
+    const moved = ekNow() !== r.event_key;
+    const note = q('#reEvNote');
+    note.hidden = !moved;
+    if (moved) note.textContent = 'Moving from ' + r.event_key + ' to ' + ekNow() + '. ' + (r.team_id ? 'Their entry moves too and leaves its group; unplayed league matches for it are removed. ' : '') + (fees[ekNow()] != null ? 'The fee due will change to ₹' + fees[ekNow()] + ' unless you edit it.' : '');
+    if (moved && fees[ekNow()] != null && !q('#reFee').dataset.touched) q('#reFee').value = fees[ekNow()];
+  };
+  q('#reFee').oninput = () => { q('#reFee').dataset.touched = '1'; };
+  q('#reC').onchange = fillEvents; q('#reE').onchange = syncP; q('#reHP').onchange = syncP;
+  fillEvents();
+  const upload = (input, kind) => { input.onchange = async () => {
+    const f = input.files[0]; if (!f) return;
+    try { const fd = new FormData(); fd.append('file', kind === 'photo' ? await compress(f, 1000) : await compress(f, 1600, 0.88), kind + '.jpg'); await api('/api/admin/registrations/' + r.id + '/file?kind=' + kind, { method: 'POST', form: fd }); toast(kind === 'photo' ? 'Photo replaced' : 'Payment screenshot replaced'); S.regs = await api('/api/admin/registrations'); closeModal(); regEditor(S.regs.find((x) => x.id === r.id)); refresh(); }
+    catch (er) { q('#reErr').textContent = er.message; }
+  }; };
+  upload(q('#rePhoto'), 'photo'); upload(q('#rePay'), 'payment');
+  q('#reSave').onclick = async () => {
+    const btn = q('#reSave'); btn.disabled = true;
+    try {
+      await api('/api/admin/registrations/' + r.id, { method: 'PATCH', body: {
+        firstName: q('#reF').value, lastName: q('#reL').value, mobile: q('#reM').value, category: q('#reC').value, event: q('#reE').value,
+        hasPartner: q('#reE').value !== 'Singles' && q('#reHP').checked, partnerName: q('#rePN').value, partnerMobile: q('#rePM').value, about: q('#reA').value, amountDue: q('#reFee').value,
+      } });
+      closeModal(); toast('Registration updated'); S.regs = await api('/api/admin/registrations'); await refresh();
+    } catch (er) { q('#reErr').textContent = er.message; btn.disabled = false; }
+  };
 }
 
 // Event setup: format, groups, league, knockout
