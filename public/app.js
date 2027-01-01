@@ -91,7 +91,7 @@ function canScore(m) {
 }
 const ROLE_LABEL = { admin: 'Admin', scorer: 'Scorer', umpire: 'Umpire' };
 function activeEvents() {
-  const set = new Set([...D().teams.map((t) => t.event_key), ...D().players.map((p) => p.event_key)]);
+  const set = new Set([...D().teams.map((t) => t.event_key), ...Object.keys(D().regCounts || {})]);
   return D().eventKeys.filter((k) => set.has(k));
 }
 
@@ -180,19 +180,19 @@ function renderHome() {
     $('#hCountdown').innerHTML = [[d, 'days'], [h, 'hrs'], [m, 'min'], [s, 'sec']].map(([n, l]) => '<div><b class="tab-num">' + String(n).padStart(2, '0') + '</b><span>' + l + '</span></div>').join('');
   };
   tick(); cdTimer = setInterval(tick, 1000);
-  const ps = D().players;
+  const rc = D().regCounts || {};
   renderHomeStats();
   $('#hFee').textContent = c.fee || '';
   $('#hEvents').innerHTML = Object.entries(c.events || {}).filter(([, evs]) => evs.length).map(([cat, evs]) => '<div class="event-card"><h3>' + esc((D().categoryLabels || {})[cat] || cat) + '</h3><div class="chips">' +
-    evs.map((e) => { const ek = e === 'Mixed Doubles' ? 'Mixed Doubles' : cat + ' ' + e; const fee = feeFor(ek); return '<span class="chip">' + esc(e) + ' · ' + ps.filter((x) => x.category === cat && x.event === e).length + (fee !== null ? ' · ' + money(fee) : '') + '</span>'; }).join('') + '</div></div>').join('');
+    evs.map((e) => { const ek = e === 'Mixed Doubles' ? 'Mixed Doubles' : cat + ' ' + e; const fee = feeFor(ek); return '<span class="chip">' + esc(e) + ' · ' + (rc[ek] || 0) + (fee !== null ? ' · ' + money(fee) : '') + '</span>'; }).join('') + '</div></div>').join('');
   $('#hAbout').textContent = c.about || '';
   const li = (t) => lines(t).map((l, i) => { const p = l.split(' · '); return '<li><span class="k">' + (p.length > 1 ? '' : String(i + 1).padStart(2, '0')) + '</span><span>' + (p.length > 1 ? '<b>' + esc(p[0]) + '</b> · ' + esc(p.slice(1).join(' · ')) : esc(l)) + '</span></li>'; }).join('');
   $('#hRules').innerHTML = li(c.rules); $('#hSchedule').innerHTML = li(c.schedule); $('#hPrizes').innerHTML = li(c.prizes);
   $('#hContact').innerHTML = '<b>Questions?</b><span>' + esc(c.contactName) + '</span>' + (c.contactPhone ? '<span class="copyable">' + esc(c.contactPhone) + '</span>' : '');
 }
 function renderHomeStats() {
-  const ps = D().players, ms = D().matches.filter((m) => m.status !== 'bye'), p = S.presence || D().presence || {};
-  $('#hStats').innerHTML = [[ps.length, 'Registrations'], [D().teams.length, 'Confirmed entries'], [ms.filter((m) => m.status === 'done').length + ' / ' + ms.length, 'Matches played'], [fmtNum(p.online), 'Watching now'], [fmtNum(p.views), 'Page views']]
+  const ms = D().matches.filter((m) => m.status !== 'bye'), p = S.presence || D().presence || {};
+  $('#hStats').innerHTML = [[D().regTotal || 0, 'Registrations'], [D().teams.length, 'Confirmed entries'], [ms.filter((m) => m.status === 'done').length + ' / ' + ms.length, 'Matches played'], [fmtNum(p.online), 'Watching now'], [fmtNum(p.views), 'Page views']]
     .map(([n, l]) => '<div><b class="tab-num">' + esc(n) + '</b><span>' + esc(l) + '</span></div>').join('');
 }
 function shuttleSvg() { return '<svg viewBox="0 0 200 150" width="70%" aria-label="Shuttlecock" role="img"><g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" opacity=".9"><path d="M100 118 62 22l18 8 8-22 12 22 12-22 8 22 18-8z"/><path d="M76 58h48M84 82h32"/></g><circle cx="100" cy="126" r="14" fill="#E79A45"/><path d="M30 140h140" stroke="currentColor" stroke-width="2" opacity=".5"/></svg>'; }
@@ -306,7 +306,8 @@ $('#regForm').addEventListener('submit', async (ev) => {
 function renderFixtures() {
   const evs = activeEvents();
   if (!S.fxEvent || !evs.includes(S.fxEvent)) S.fxEvent = evs[0] || null;
-  $('#fxMode').innerHTML = [['league', 'League'], ['knockout', 'Knockout'], ['players', 'Players']].map(([k, l]) => '<button aria-pressed="' + (S.fxMode === k) + '" data-mode="' + k + '">' + l + '</button>').join('');
+  if (S.fxMode === 'players' && !D().canSeePlayers) S.fxMode = 'league';
+  $('#fxMode').innerHTML = [['league', 'League'], ['knockout', 'Knockout']].concat(D().canSeePlayers ? [['players', 'Players']] : []).map(([k, l]) => '<button aria-pressed="' + (S.fxMode === k) + '" data-mode="' + k + '">' + l + '</button>').join('');
   $('#fxEvents').innerHTML = evs.map((k) => '<button aria-pressed="' + (S.fxEvent === k) + '" data-ev="' + esc(k) + '">' + esc(k) + '</button>').join('');
   const b = $('#fxBody');
   if (!evs.length) { b.innerHTML = '<div class="empty">No entries yet. Fixtures appear here once players register and the committee draws the groups.</div>'; return; }
@@ -428,7 +429,7 @@ function renderAdmin() {
   if (!S.user && S.setup.needsSetup) return renderSetup(body);
   if (!S.user) { st.innerHTML = ''; return renderLogin(body); }
   st.innerHTML = '<span class="chip">' + esc(S.user.display_name || S.user.username) + ' · ' + esc(ROLE_LABEL[S.user.role]) + '</span> <button class="btn small" id="logoutBtn">Sign out</button>';
-  $('#logoutBtn').onclick = async () => { await api('/api/auth/logout', { method: 'POST', body: {} }).catch(() => {}); S.user = null; S.scoreId = null; location.hash = '#admin'; renderAll(); };
+  $('#logoutBtn').onclick = async () => { await api('/api/auth/logout', { method: 'POST', body: {} }).catch(() => {}); S.user = null; S.scoreId = null; S.regs = []; location.hash = '#admin'; await refresh(); };
   if (S.user.role !== 'admin') {
     body.innerHTML = '<div class="card" style="display:grid;gap:10px;max-width:560px"><h3>' + ROLE_LABEL[S.user.role] + ' access</h3><p>' + (S.user.role === 'umpire' ? 'You can score matches assigned to you, and any unassigned match you start.' : 'You can score any match.') +
       ' Open the Score tab, pick a match, choose who serves first, then tap a side for every rally. Games and matches end on their own, and the points table updates when a match finishes.</p><a class="btn primary" href="#score" style="justify-self:start">Open the Score tab</a></div>' + passwordCard();

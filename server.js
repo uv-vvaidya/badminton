@@ -267,7 +267,12 @@ app.get('/api/state', ah(async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const officials = {};
   (await q("SELECT id, username, display_name FROM users WHERE role IN ('umpire','scorer')")).rows.forEach((u) => { officials[u.id] = u.display_name || u.username; });
-  res.json({ settings: pub, formats, teams, matches, players: regs, standings: computeStandings(teams, matches), eventKeys: T.EVENT_KEYS, categories: T.CATEGORIES, categoryLabels: T.CATEGORY_LABELS, officials, presence: presence(), qualifiers: qualifierMap(settings, teams, matches), startLabels: T.START_LABELS });
+  // Player registration details (names, photos, about, partners) are only for admins and scorers.
+  // Everyone else gets counts per event for the home page.
+  const canSeePlayers = !!(req.user && (req.user.role === 'admin' || req.user.role === 'scorer'));
+  const regCounts = {};
+  for (const r of regs) regCounts[r.event_key] = (regCounts[r.event_key] || 0) + 1;
+  res.json({ settings: pub, formats, teams, matches, players: canSeePlayers ? regs : [], regCounts, regTotal: regs.length, canSeePlayers, standings: computeStandings(teams, matches), eventKeys: T.EVENT_KEYS, categories: T.CATEGORIES, categoryLabels: T.CATEGORY_LABELS, officials, presence: presence(), qualifiers: qualifierMap(settings, teams, matches), startLabels: T.START_LABELS });
 }));
 
 // ---------- daily practice poll ----------
@@ -495,11 +500,15 @@ app.post('/api/hit', limiter(60, 60e3), ah(async (req, res) => {
 
 app.get('/api/files/:id', ah(async (req, res) => {
   if (!/^[0-9a-f-]{36}$/.test(req.params.id)) return res.status(404).end();
-  const r = await q('SELECT mime, data, private FROM files WHERE id=$1', [req.params.id]);
+  const r = await q('SELECT mime, data, private, EXISTS (SELECT 1 FROM registrations WHERE photo_id = files.id) AS is_photo FROM files WHERE id=$1', [req.params.id]);
   const f = r.rows[0];
   if (!f) return res.status(404).end();
-  if (f.private && (!req.user || req.user.role !== 'admin')) return res.status(403).end();
-  res.set({ 'Content-Type': f.mime, 'Cache-Control': f.private ? 'private, no-store' : 'public, max-age=31536000, immutable', 'Content-Disposition': 'inline' });
+  const role = req.user && req.user.role;
+  // Payment screenshots: admins only. Player photos: admins and scorers. Everything else (GIF, QR code) is public.
+  if (f.private && role !== 'admin') return res.status(403).end();
+  if (f.is_photo && role !== 'admin' && role !== 'scorer') return res.status(403).end();
+  const restricted = f.private || f.is_photo;
+  res.set({ 'Content-Type': f.mime, 'Cache-Control': restricted ? 'private, no-store' : 'public, max-age=31536000, immutable', 'Content-Disposition': 'inline' });
   res.send(f.data);
 }));
 
